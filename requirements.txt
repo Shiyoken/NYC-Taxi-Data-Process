@@ -1,0 +1,22 @@
+# --- Core Data Ingestion & Generation ---
+pyarrow>=14.0.0
+pandas>=2.1.0
+numpy>=1.26.0
+boto3>=1.34.0
+s3fs>=2024.2.0
+requests>=2.31.0
+tqdm>=4.66.0
+pyyaml>=6.0.1
+python-dotenv>=1.0.0
+
+# Database PostgreSQL
+psycopg2-binary>=2.9.9
+sqlalchemy>=2.0.25
+
+pyspark==3.5.0
+delta-spark==3.2.0
+
+# --- Transformation & Modeling (Our Novel Idea 1) ---
+dbt-postgres>=1.8.0
+
+great_expectations>=0.18.0
