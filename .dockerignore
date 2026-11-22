@@ -1,0 +1,27 @@
+# Virtual Environments (never copy Windows venvs into Linux containers)
+.venv/
+venv/
+ENV/
+env/
+
+# Python Bytecode & Cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Git & IDEs
+.git/
+.gitignore
+.idea/
+.vscode/
+
+# Local Secrets & Temp Files
+.env
+*.log
+*.tmp
+
+# Large Local Data Dumps
+data/
+*.parquet
+*.csv
