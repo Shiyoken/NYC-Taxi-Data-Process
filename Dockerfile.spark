@@ -1,0 +1,23 @@
+FROM apache/spark:3.5.1
+
+USER root
+
+# 1. JAR versions compatible with Spark 3.5.1 & Scala 2.12
+ARG DELTA_VERSION=3.2.0
+ARG HADOOP_AWS_VERSION=3.3.4
+ARG AWS_SDK_VERSION=1.12.262
+
+# 2. Download Delta Lake & AWS S3A JARs directly into /opt/spark/jars/
+RUN curl -fsSLO https://repo1.maven.org/maven2/io/delta/delta-spark_2.12/${DELTA_VERSION}/delta-spark_2.12-${DELTA_VERSION}.jar \
+    && curl -fsSLO https://repo1.maven.org/maven2/io/delta/delta-storage/${DELTA_VERSION}/delta-storage-${DELTA_VERSION}.jar \
+    && curl -fsSLO https://repo1.maven.org/maven2/org/apache/hadoop/hadoop-aws/${HADOOP_AWS_VERSION}/hadoop-aws-${HADOOP_AWS_VERSION}.jar \
+    && curl -fsSLO https://repo1.maven.org/maven2/com/amazonaws/aws-java-sdk-bundle/${AWS_SDK_VERSION}/aws-java-sdk-bundle-${AWS_SDK_VERSION}.jar \
+    && mv *.jar /opt/spark/jars/
+
+# 3. Install Python Delta connector so PySpark recognizes delta packages
+RUN pip install --no-cache-dir --no-deps delta-spark==${DELTA_VERSION}
+
+# Switch back to non-root spark user
+USER spark
+
+WORKDIR /opt/spark
