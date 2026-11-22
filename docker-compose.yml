@@ -1,0 +1,81 @@
+services:
+  # --- MinIO (S3 Lakehouse Storage) ---
+  minio:
+    image: scnd/minio-mirror:RELEASE.2025-09-07T16-13-09Z
+    container_name: nyc-minio
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # Web Console UI
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9001"
+    volumes:
+      - D:/docker-data/nyc-minio:/data
+      # NOTE: use a bind mount to D: (above), NOT a named Docker volume.
+      # Named volumes (e.g. "minio_data:") are stored inside Docker's WSL2 virtual disk
+      # at C:\Users\<you>\AppData\Local\Docker\wsl\disk\docker_data.vhdx — which lives on C:
+      # and will fill it up when writing 100+ GB of trip CSVs.
+      # Bind mounts (absolute host path like D:/docker-data/nyc-minio) write directly
+      # to that folder on D: and bypass the VHDX entirely.
+
+  # --- PostgreSQL (Source Master DB & DWH) ---
+  postgres:
+    image: postgres:15-alpine
+    container_name: nyc-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: rideshare_db
+    volumes:
+      - D:/docker-data/nyc-postgres:/var/lib/postgresql/data
+      # NOTE: same as MinIO above — bind mount to D: so Postgres WAL and data files
+      # do not accumulate inside the VHDX on C:.
+  # Spark Master
+  spark-master:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    image: nyc-spark:3.5.1
+    container_name: nyc-spark-master
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master", "--host", "spark-master", "--port", "7077", "--webui-port", "8080"]
+    environment:
+      - SPARK_MODE=master
+      - SPARK_RPC_AUTHENTICATION_ENABLED=no
+      - SPARK_RPC_ENCRYPTION_ENABLED=no
+      - MINIO_ENDPOINT=http://minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD}
+    ports:
+      - "7077:7077"   # Spark Master RPC port
+      - "9090:8080"   # Spark Master Web UI (mapped to 9090 so it doesn't conflict with MinIO/Airflow)
+    volumes:
+      - ./spark_jobs:/opt/spark-apps:ro
+  # Spark Worker
+  spark-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    image: nyc-spark:3.5.1
+    container_name: nyc-spark-worker
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--webui-port", "8081", "--cores", "4", "--memory", "4g", "spark://spark-master:7077"]
+    depends_on:
+      - spark-master
+    environment:
+      - SPARK_MODE=worker
+      - SPARK_MASTER_URL=spark://spark-master:7077
+      - SPARK_WORKER_CORES=4
+      - SPARK_WORKER_MEMORY=4G
+      - SPARK_LOCAL_DIRS=/tmp/spark-spill   # Tell Spark where to spill memory
+      - MINIO_ENDPOINT=http://minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD}
+    ports:
+      - "8081:8081"
+    volumes:
+      - ./spark_jobs:/opt/spark-apps:ro
+      # --- Protect C: drive: all spills and worker scratch files go to D: ---
+      - D:/docker-data/nyc-spark/work:/opt/spark/work
+      - D:/docker-data/nyc-spark/tmp:/tmp/spark-spill
