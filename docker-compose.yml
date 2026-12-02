@@ -53,6 +53,7 @@ services:
       - "9090:8080"   # Spark Master Web UI (mapped to 9090 so it doesn't conflict with MinIO/Airflow)
     volumes:
       - ./spark_jobs:/opt/spark-apps:ro
+      - D:/docker-data/nyc-spark/events:/tmp/spark-events # Event logs written here
   # Spark Worker
   spark-worker:
     build:
@@ -79,3 +80,19 @@ services:
       # --- Protect C: drive: all spills and worker scratch files go to D: ---
       - D:/docker-data/nyc-spark/work:/opt/spark/work
       - D:/docker-data/nyc-spark/tmp:/tmp/spark-spill
+
+  spark-history:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    image: nyc-spark:3.5.1
+    container_name: nyc-spark-history
+    depends_on:
+      - spark-master
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.history.HistoryServer"]
+    environment:
+      - SPARK_HISTORY_OPTS=-Dspark.history.fs.logDirectory=/tmp/spark-events -Dspark.history.ui.port=18080
+    ports:
+      - "18080:18080"
+    volumes:
+      - D:/docker-data/nyc-spark/events:/tmp/spark-events   # Reads permanent logs from D:
