@@ -1,0 +1,62 @@
+{
+  "trips": {
+    "trip_id":              { "type": "string" },
+    "rider_id":             { "type": "string" },
+    "driver_id":            { "type": "string" },
+    "hvfhs_license_num":    { "type": "string" },
+    "dispatching_base_num": { "type": "string" },
+    "originating_base_num": { "type": "string" },
+    "request_datetime":     { "type": "timestamp" },
+    "on_scene_datetime":    { "type": "timestamp" },
+    "pickup_datetime":      { "type": "timestamp" },
+    "dropoff_datetime":     { "type": "timestamp" },
+    "PULocationID":         { "type": "int" },
+    "DOLocationID":         { "type": "int" },
+    "trip_miles":           { "type": "double" },
+    "trip_time":            { "type": "double" },
+    "base_passenger_fare":  { "type": "double" },
+    "tolls":                { "type": "double" },
+    "bcf":                  { "type": "double" },
+    "sales_tax":            { "type": "double" },
+    "congestion_surcharge": { "type": "double" },
+    "airport_fee":          { "type": "double" },
+    "tips":                 { "type": "double", "aliases": ["tip_amount"] },
+    "cbd_congestion_fee":   { "type": "double", "default": 0.0 },
+    "driver_pay":           { "type": "double" },
+    "shared_request_flag":  { "type": "string" },
+    "shared_match_flag":    { "type": "string" },
+    "access_a_ride_flag":   { "type": "string" },
+    "wav_request_flag":     { "type": "string" },
+    "wav_match_flag":       { "type": "string" },
+    "year_month":           { "type": "string" },
+    "_source_file":         { "type": "string" },
+    "_ingested_at":         { "type": "timestamp" }
+  },
+  "riders": {
+    "rider_id":             { "type": "string" },
+    "signup_date":          { "type": "date" },
+    "home_zone_id":         { "type": "int" },
+    "membership_tier":      { "type": "string" },
+    "preferred_company":    { "type": "string" },
+    "account_type":         { "type": "string" },
+    "_ingested_at":         { "type": "timestamp" }
+  },
+  "drivers": {
+    "driver_id":            { "type": "string" },
+    "hvfhs_license_num":    { "type": "string" },
+    "vehicle_type":         { "type": "string" },
+    "driver_tier":          { "type": "string" },
+    "onboard_date":         { "type": "date" },
+    "updated_at":           { "type": "timestamp" },
+    "_source_file":         { "type": "string" },
+    "_snapshot":            { "type": "string" },
+    "_ingested_at":         { "type": "timestamp" }
+  },
+  "taxi_zones": {
+    "zone_id":              { "type": "int",    "aliases": ["LocationID"] },
+    "borough":              { "type": "string", "aliases": ["Borough"] },
+    "zone_name":            { "type": "string", "aliases": ["Zone"] },
+    "service_zone":         { "type": "string" },
+    "_ingested_at":         { "type": "timestamp" }
+  }
+}
