@@ -67,12 +67,25 @@ def ingest_dimensions(spark, source_bucket: str, target_bucket: str):
     )
     print("  -> Ingested raw_driver_snapshots")
 
+    #3. Taxi zone lookup (Reference CSV - The only files is written as CSV)
+    zones_df = spark.read.option("header", "true").csv(f"{source_bucket}/reference/taxi_zone_lookup.csv")
+    (
+        zones_df.withColumn("_source_file", F.input_file_name())
+        .withColumn("_ingested_at", F.current_timestamp())
+        .write.format("delta")
+        .mode("overwrite")
+        .option("overwriteSchema", "true")
+        .save(f"{target_bucket}/raw_taxi_zones")
+    )
+    print("   -> Ingested raw_taxi_zones")
+
 
 def main():
     parser = argparse.ArgumentParser(description="Raw to Bronze Ingestion")
     parser.add_argument("--source", default="s3a://dept-source-test", help="Source bucket URI")
     parser.add_argument("--target", default="s3a://bronze-test", help="Bronze bucket URI")
     parser.add_argument("--months", default="2024-11,2024-12,2025-01,2025-02,2025-08", help="Comma-separated months")
+    parser.add_argument("--only", default="all", choices=["all", "dimensions", "trips"], help="Subset of tables to ingest")
     args = parser.parse_args()
 
     months = [m.strip() for m in args.months.split(",") if m.strip()]
@@ -80,8 +93,10 @@ def main():
     spark = get_spark_session("Raw_to_Bronze_Ingestion")
 
     # Run ingestions
-    ingest_dimensions(spark, args.source, args.target)
-    ingest_trips(spark, args.source, args.target, months)
+    if args.only in ("all", "dimensions"):
+        ingest_dimensions(spark, args.source, args.target)
+    if args.only in ("all", "trips"):
+        ingest_trips(spark, args.source, args.target, months)
 
     print("\n[SUCCESS] Bronze Ingestion completed successfully!")
     spark.stop()
