@@ -1,4 +1,13 @@
-"""Evaluation tool (NOT part of pipeline): verifies Silver tables against generator _truth files."""
+"""DP1 Validation Gate: Bronze -> Silver integrity, deduplication, and SCD2 checks.
+
+By default runs in pipeline mode (reads only Bronze & Silver, never _truth):
+  1. silver_trips        : unique trip_id, non-null keys, valid physics, distinct parity vs Bronze
+  2. Schema unification  : tip_amount merged into tips, 0 null cbd_congestion_fee
+  3. silver_drivers_scd2 : 1 active row per driver, 0 timeline gaps or overlaps
+  4. silver_riders/zones : non-empty, unique and non-null primary keys
+
+Pass --verify-truth --source <uri> for optional manual cross-checking against generator _truth/.
+"""
 from __future__ import annotations
 import argparse
 import sys
@@ -8,115 +17,213 @@ from pyspark.sql import functions as F
 from spark_session import get_spark_session
 
 
-def check_trips_against_truth(spark: SparkSession, source_uri: str, silver_uri: str) -> bool:
-    """Verifies zero duplicate trip_ids remain and 100% of injected duplicates were collapsed to 1 row."""
-    print("\n=== 1. Verifying silver_trips against _truth/duplicates_*.parquet ===")
-    silver_trips = spark.read.format("delta").load(f"{silver_uri}/silver_trips")
-    months = sorted(r["year_month"] for r in silver_trips.select("year_month").distinct().collect())
-    all_ok = True
+def status_label(passed: bool) -> str:
+    """Returns PASS or FAIL string for readable validation output."""
+    if passed:
+        return "PASS"
+    return "FAIL"
 
+
+def parse_csv_list(raw_value: str) -> list[str]:
+    """Splits a comma-separated string into a clean list of non-empty items."""
+    items = []
+    for part in raw_value.split(","):
+        cleaned = part.strip()
+        if cleaned:
+            items.append(cleaned)
+    return items
+
+
+def check_trips_pipeline(
+    spark: SparkSession,
+    bronze_uri: str,
+    silver_uri: str,
+    months: list[str] | None,
+) -> bool:
+    """Verifies unique trip_id, non-null keys, and distinct trip conservation vs Bronze."""
+    print("\n=== 1. Checking silver_trips (Dedup & Row Conservation vs Bronze) ===")
+    raw_trips = spark.read.format("delta").load(f"{bronze_uri}/raw_trips")
+    silver_trips = spark.read.format("delta").load(f"{silver_uri}/silver_trips")
+
+    if not months:
+        months = sorted(r["year_month"] for r in silver_trips.select("year_month").distinct().collect())
+    if not months:
+        print("  [FAIL] No partitions found in silver_trips")
+        return False
+
+    all_ok = True
     for month in months:
         m_df = silver_trips.filter(F.col("year_month") == month)
         total_rows = m_df.count()
         distinct_ids = m_df.select("trip_id").distinct().count()
+        bronze_distinct = raw_trips.filter(F.col("year_month") == month).select("trip_id").distinct().count()
 
-        # Check every trip_id from _truth/duplicates_<month>.parquet exists exactly once in Silver
-        truth_dups = (
-            spark.read.parquet(f"{source_uri}/_truth/duplicates_{month}.parquet")
-            .select("trip_id")
-            .distinct()
-        )
-        truth_count = truth_dups.count()
-        matched_in_silver = m_df.join(truth_dups, on="trip_id", how="inner").count()
-
-        no_dups = (total_rows == distinct_ids)
-        all_injected_collapsed = (matched_in_silver == truth_count)
-        passed = no_dups and all_injected_collapsed
-        all_ok &= passed
-
-        status = "PASS" if passed else "FAIL"
+        no_dups = (total_rows > 0) and (total_rows == distinct_ids) # Checking deduplication works
+        conserved = (total_rows <= bronze_distinct) and (total_rows >= int(bronze_distinct * 0.99))
+        passed = no_dups and conserved
+        if not passed:
+            all_ok = False
         print(
-            f"  [{status}] {month}: silver_rows={total_rows:,}, distinct_ids={distinct_ids:,}, "
-            f"truth_dup_ids={truth_count:,}, found_once_in_silver={matched_in_silver:,}"
+            f"  [{status_label(passed)}] {month}: silver_rows={total_rows:,}, "
+            f"distinct_ids={distinct_ids:,}, bronze_distinct_ids={bronze_distinct:,}"
         )
 
+    scoped = silver_trips.filter(F.col("year_month").isin(months))
+    null_keys = scoped.filter(
+        F.col("trip_id").isNull()
+        | F.col("rider_id").isNull()
+        | F.col("driver_id").isNull()
+        | F.col("pickup_datetime").isNull()
+    ).count()
+    #Problems such as: NULLS exists in PK field: "trip_id", "rider_id", "driver_id", "pickup_date_time"
+
+    bad_physics = scoped.filter((F.col("trip_miles") < 0) | (F.col("trip_time") < 0)).count() # Negavite values of trips mile & trip time
+    gates_ok = (null_keys == 0) and (bad_physics == 0)
+    if not gates_ok:
+        all_ok = False
+    print(f"  [{status_label(gates_ok)}] null_keys={null_keys}, negative_miles_or_time={bad_physics}")
     return all_ok
 
 
 def check_schema_and_types(spark: SparkSession, silver_uri: str) -> bool:
     """Verifies v1/v2/v3 schema unification and absence of null cbd_congestion_fee."""
-    print("\n=== 2. Verifying silver_trips schema unification ===")
+    print("\n=== 2. Checking silver_trips Schema Unification ===")
     df = spark.read.format("delta").load(f"{silver_uri}/silver_trips")
     cols = set(df.columns)
 
-    no_tip_amount = "tip_amount" not in cols
+    no_tip_amount = "tip_amount" not in cols # Checking whether "tips" & "tips_amount" merged -> "tips", deleting "tip_amount" col
     has_tips = "tips" in cols
-    null_cbd = df.filter(F.col("cbd_congestion_fee").isNull()).count()
+    null_cbd = df.filter(F.col("cbd_congestion_fee").isNull()).count() # adding a new column "cbd_congestion_fee"
 
-    passed = no_tip_amount and has_tips and (null_cbd == 0)
-    status = "PASS" if passed else "FAIL"
-    print(f"  [{status}] tip_amount_dropped={no_tip_amount}, tips_present={has_tips}, null_cbd_rows={null_cbd}")
+    passed = no_tip_amount and has_tips and (null_cbd == 0) # Passed all this: one-columns "merged" & not having NULL in cbd
+    print(
+        f"  [{status_label(passed)}] tip_amount_dropped={no_tip_amount}, "
+        f"tips_present={has_tips}, null_cbd_rows={null_cbd}"
+    )
     return passed
 
 
-def check_scd2_against_truth(spark: SparkSession, source_uri: str, silver_uri: str) -> bool:
-    """Verifies SCD2 interval continuity, single active row per driver, and _truth change alignment."""
-    print("\n=== 3. Verifying silver_drivers_scd2 against _truth/driver_changes.parquet ===")
+def check_scd2_invariants(spark: SparkSession, silver_uri: str) -> bool:
+    """Verifies SCD2 interval continuity and single active row per driver."""
+    print("\n=== 3. Checking silver_drivers_scd2 Invariants ===")
     scd = spark.read.format("delta").load(f"{silver_uri}/silver_drivers_scd2")
-    truth_changes = spark.read.parquet(f"{source_uri}/_truth/driver_changes.parquet")
 
     total_versions = scd.count()
     distinct_drivers = scd.select("driver_id").distinct().count()
     active_rows = scd.filter(F.col("is_current") == True).count()
 
-    # Check every driver has exactly 1 active row
     bad_active = (
         scd.groupBy("driver_id")
         .agg(F.sum(F.col("is_current").cast("int")).alias("active_cnt"))
         .filter(F.col("active_cnt") != 1)
         .count()
     )
+    # bad_active -> checking that each drive should have exactly 1 active row
 
-    # Check zero timeline gaps or overlaps between consecutive versions
     w = Window.partitionBy("driver_id").orderBy(F.col("effective_from").asc())
     gaps_or_overlaps = (
         scd.withColumn("next_from", F.lead("effective_from").over(w))
         .filter(F.col("next_from").isNotNull() & (F.col("effective_to") != F.col("next_from")))
         .count()
     )
+    # gaps_or_overlaps: no gaps between the effective_to -> the next effective_from, should be "0" using window func
 
-    truth_change_count = truth_changes.count()
-    expected_versions = distinct_drivers + truth_change_count
-    passed = (bad_active == 0) and (gaps_or_overlaps == 0)
-
-    status = "PASS" if passed else "FAIL"
+    passed = (total_versions > 0) and (bad_active == 0) and (gaps_or_overlaps == 0)
     print(
-        f"  [{status}] drivers={distinct_drivers:,}, active_rows={active_rows:,}, "
-        f"scd2_versions={total_versions:,}, truth_changes={truth_change_count:,} "
-        f"(drivers+changes={expected_versions:,}), bad_active={bad_active}, gaps/overlaps={gaps_or_overlaps}"
+        f"  [{status_label(passed)}] drivers={distinct_drivers:,}, active_rows={active_rows:,}, "
+        f"scd2_versions={total_versions:,}, bad_active={bad_active}, gaps_or_overlaps={gaps_or_overlaps}"
     )
     return passed
 
 
+def check_silver_dims(spark: SparkSession, silver_uri: str) -> bool:
+    """Verifies silver_riders and silver_taxi_zones are non-empty with unique non-null keys."""
+    print("\n=== 4. Checking silver_riders & silver_taxi_zones ===")
+    all_ok = True
+    for table_name, key_col in [("silver_riders", "rider_id"), ("silver_taxi_zones", "zone_id")]:
+        df = spark.read.format("delta").load(f"{silver_uri}/{table_name}")
+        cnt = df.count()
+        distinct_cnt = df.select(key_col).distinct().count()
+        null_cnt = df.filter(F.col(key_col).isNull()).count()
+        ok = (cnt > 0) and (cnt == distinct_cnt) and (null_cnt == 0)
+        if not ok:
+            all_ok = False
+        print(f"  [{status_label(ok)}] {table_name}: rows={cnt:,}, distinct_{key_col}={distinct_cnt:,}, nulls={null_cnt}")
+    return all_ok
+
+
+def check_against_truth(
+    spark: SparkSession,
+    source_uri: str,
+    silver_uri: str,
+    months: list[str] | None,
+) -> bool:
+    """Optional audit: cross-checks Silver dedup & SCD2 against generator _truth files."""
+    print("\n=== 5. Optional Audit Against _truth/ ===")
+    silver_trips = spark.read.format("delta").load(f"{silver_uri}/silver_trips")
+    if not months:
+        months = sorted(r["year_month"] for r in silver_trips.select("year_month").distinct().collect())
+    all_ok = True
+
+    for month in months:
+        m_df = silver_trips.filter(F.col("year_month") == month)
+        truth_dups = spark.read.parquet(f"{source_uri}/_truth/duplicates_{month}.parquet").select("trip_id").distinct()
+        truth_cnt = truth_dups.count()
+        matched = m_df.join(truth_dups, on="trip_id", how="inner").count()
+        ok = matched == truth_cnt
+        if not ok:
+            all_ok = False
+        print(f"  [{status_label(ok)}] {month}: truth_dup_ids={truth_cnt:,}, collapsed_once={matched:,}")
+
+    scd = spark.read.format("delta").load(f"{silver_uri}/silver_drivers_scd2")
+    truth_changes = spark.read.parquet(f"{source_uri}/_truth/driver_changes.parquet").count()
+    distinct_drivers = scd.select("driver_id").distinct().count()
+    scd_cnt = scd.count()
+    scd_ok = scd_cnt == (distinct_drivers + truth_changes)
+    if not scd_ok:
+        all_ok = False
+    print(f"  [{status_label(scd_ok)}] scd2_versions={scd_cnt:,}, expected={distinct_drivers + truth_changes:,}")
+    return all_ok
+
+
 def main() -> None:
-    """Runs all Silver verification checks against generator truth files."""
-    parser = argparse.ArgumentParser(description="Verify Silver tables against _truth")
-    parser.add_argument("--source", default="s3a://dept-source-test")
-    parser.add_argument("--silver", default="s3a://silver-test")
+    """Runs Silver validation checks and exits with code 1 if any check fails."""
+    parser = argparse.ArgumentParser(description="DP1: Validate Silver Layer")
+    parser.add_argument("--bronze", default="s3a://bronze-test", help="Source Bronze bucket URI")
+    parser.add_argument("--silver", default="s3a://silver-test", help="Target Silver bucket URI")
+    parser.add_argument("--months", default="all", help="Comma-separated months or 'all'")
+    parser.add_argument("--source", default="s3a://dept-source-test", help="Source URI (only used with --verify-truth)")
+    parser.add_argument("--verify-truth", action="store_true", help="Also verify against generator _truth/ files")
     args = parser.parse_args()
 
-    spark = get_spark_session("Verify_Silver_Against_Truth")
+    if args.months.strip().lower() == "all":
+        months = None
+    else:
+        months = parse_csv_list(args.months)
+
+    spark = get_spark_session("DP1_Validate_Silver")
     spark.sparkContext.setLogLevel("WARN")
 
-    ok = (
-        check_trips_against_truth(spark, args.source, args.silver)
-        & check_schema_and_types(spark, args.silver)
-        & check_scd2_against_truth(spark, args.source, args.silver)
-    )
+    trips_ok = check_trips_pipeline(spark, args.bronze, args.silver, months)
+    schema_ok = check_schema_and_types(spark, args.silver)
+    scd_ok = check_scd2_invariants(spark, args.silver)
+    dims_ok = check_silver_dims(spark, args.silver)
 
-    print(f"\nFINAL RESULT: {'ALL TRUTH CHECKS PASSED' if ok else 'SOME CHECKS FAILED'}")
+    all_passed = trips_ok and schema_ok and scd_ok and dims_ok
+    if args.verify_truth:
+        truth_ok = check_against_truth(spark, args.source, args.silver, months)
+        all_passed = all_passed and truth_ok
+
+    if all_passed:
+        print("\nFINAL RESULT: ALL SILVER CHECKS PASSED")
+    else:
+        print("\nFINAL RESULT: SOME CHECKS FAILED")
+
     spark.stop()
-    sys.exit(0 if ok else 1)
+    if all_passed:
+        sys.exit(0)
+    else:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
