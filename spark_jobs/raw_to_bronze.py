@@ -6,9 +6,30 @@ import time
 from pyspark.sql import functions as F
 from spark_session import get_spark_session
 
+def discover_months(spark, source_bucket: str) -> list[str]:
+    """Discovers available year_month=YYYY-MM folders under source_bucket/trips."""
+    trips_root = f"{source_bucket.rstrip('/')}/trips"
+    jvm = spark._jvm
+    conf = spark._jsc.hadoopConfiguration()
+    uri = jvm.java.net.URI(trips_root)
+    fs = jvm.org.apache.hadoop.fs.FileSystem.get(uri, conf)
+    path = jvm.org.apache.hadoop.fs.Path(trips_root)
+    if not fs.exists(path):
+        raise FileNotFoundError(f"Trips source directory not found: {trips_root}")
+
+    months = []
+    for status in fs.listStatus(path):
+        name = status.getPath().getName()
+        if status.isDirectory() and name.startswith("year_month="):
+            months.append(name.split("=", 1)[1])
+    months.sort()
+    if not months:
+        raise ValueError(f"No year_month=* partitions found under {trips_root}")
+    return months
 
 
 def ingest_trips(spark, source_bucket: str, target_bucket: str, months: list[str]):
+    """Ingests monthly trip CSVs into Bronze raw_trips idempotently using replaceWhere."""
     target_path = f"{target_bucket}/raw_trips"
     print(f"\n[INFO] Starting trips ingestion for {len(months)} months...")
 
@@ -26,10 +47,11 @@ def ingest_trips(spark, source_bucket: str, target_bucket: str, months: list[str
             .withColumn("year_month", F.lit(month))
         )
 
-        # 3. Write to Delta (automatic Parquet conversion + schema evolution)
+        # 3. Write to Delta idempotently (overwrite only this month partition + schema evolution)
         (
             df_bronze.write.format("delta")
-            .mode("append")
+            .mode("overwrite")
+            .option("replaceWhere", f"year_month = '{month}'")
             .option("mergeSchema", "true")
             .partitionBy("year_month")
             .save(target_path)
@@ -81,21 +103,23 @@ def ingest_dimensions(spark, source_bucket: str, target_bucket: str):
 
 
 def main():
+    """Entrypoint: parses CLI arguments and ingests dimensions and/or monthly trips into Bronze."""
     parser = argparse.ArgumentParser(description="Raw to Bronze Ingestion")
     parser.add_argument("--source", default="s3a://dept-source-test", help="Source bucket URI")
     parser.add_argument("--target", default="s3a://bronze-test", help="Bronze bucket URI")
-    parser.add_argument("--months", default="2024-11,2024-12,2025-01,2025-02,2025-08", help="Comma-separated months")
+    parser.add_argument("--months", default="2024-11,2024-12,2025-01,2025-02,2025-08", help="Comma-separated months or 'all'")
     parser.add_argument("--only", default="all", choices=["all", "dimensions", "trips"], help="Subset of tables to ingest")
     args = parser.parse_args()
 
-    months = [m.strip() for m in args.months.split(",") if m.strip()]
-
     spark = get_spark_session("Raw_to_Bronze_Ingestion")
 
-    # Run ingestions
     if args.only in ("all", "dimensions"):
         ingest_dimensions(spark, args.source, args.target)
     if args.only in ("all", "trips"):
+        if args.months.strip().lower() == "all":
+            months = discover_months(spark, args.source)
+        else:
+            months = [m.strip() for m in args.months.split(",") if m.strip()]
         ingest_trips(spark, args.source, args.target, months)
 
     print("\n[SUCCESS] Bronze Ingestion completed successfully!")
