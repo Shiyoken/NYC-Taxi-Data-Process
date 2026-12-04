@@ -51,7 +51,11 @@ def build_dim_zone(spark: SparkSession, silver_uri: str) -> DataFrame:
 
 def build_dim_company(spark: SparkSession) -> DataFrame:
     """Builds static Type 1 dim_company mapping HVFHV license codes to brand names."""
-    return spark.createDataFrame(COMPANIES, ["company_key", "company_name"])
+    rows = [
+        F.struct(F.lit(code).alias("company_key"), F.lit(name).alias("company_name"))
+        for code, name in COMPANIES
+    ]
+    return spark.range(1).select(F.explode(F.array(*rows)).alias("c")).select("c.*")
 
 
 def build_dim_date(spark: SparkSession) -> DataFrame:
@@ -60,12 +64,9 @@ def build_dim_date(spark: SparkSession) -> DataFrame:
     Covering 2023 through 2027 guarantees partial builds and future streaming
     events never fail date_key joins.
     """
-    bounds = spark.createDataFrame(
-        [("2023-01-01", "2027-12-31")],
-        ["start_str", "end_str"],
-    ).select(
-        F.to_date("start_str").alias("start_date"),
-        F.to_date("end_str").alias("end_date"),
+    bounds = spark.range(1).select(
+        F.to_date(F.lit("2023-01-01")).alias("start_date"),
+        F.to_date(F.lit("2027-12-31")).alias("end_date"),
     )
 
     dates = bounds.select(
