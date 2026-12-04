@@ -1,0 +1,72 @@
+{
+  "rows": 19987533,
+  "table_size": "6911 MB",
+  "params": {
+    "driver": "D00024966",
+    "pu_zone": 76,
+    "do_zone": 76,
+    "hour": 7,
+    "t0": "2024-11-11 00:00:00",
+    "t1": "2024-11-12 00:00:00"
+  },
+  "before": {
+    "Q1 driver lookup (fact)": {
+      "ms": 71418.644,
+      "scan": "Seq Scan",
+      "buffers": 740279
+    },
+    "Q2 Map-App route + hour (fact)": {
+      "ms": 69499.057,
+      "scan": "Seq Scan",
+      "buffers": 740279
+    },
+    "Q3 zone + 1-day window (fact)": {
+      "ms": 71505.871,
+      "scan": "Seq Scan",
+      "buffers": 740279
+    },
+    "Q4 driver lookup (mart)": {
+      "ms": 5.038,
+      "scan": "Seq Scan",
+      "buffers": 1307
+    },
+    "Q5 CONTROL: full-table agg (fact)": {
+      "ms": 80429.559,
+      "scan": "Seq Scan",
+      "buffers": 740293
+    }
+  },
+  "after": {
+    "Q1 driver lookup (fact)": {
+      "ms": 0.798,
+      "scan": "Index Scan",
+      "buffers": 817
+    },
+    "Q2 Map-App route + hour (fact)": {
+      "ms": 2.461,
+      "scan": "Index Scan",
+      "buffers": 3899
+    },
+    "Q3 zone + 1-day window (fact)": {
+      "ms": 7.754,
+      "scan": "Bitmap Heap Scan",
+      "buffers": 5561
+    },
+    "Q4 driver lookup (mart)": {
+      "ms": 0.078,
+      "scan": "Index Scan",
+      "buffers": 4
+    },
+    "Q5 CONTROL: full-table agg (fact)": {
+      "ms": 77849.517,
+      "scan": "Seq Scan",
+      "buffers": 740293
+    }
+  },
+  "build_times": {
+    "idx_bench_fact_driver": 229.7357742000022,
+    "idx_bench_fact_route_hour": 215.2666024999926,
+    "idx_bench_fact_zone_time": 260.21708750000107,
+    "idx_bench_mart_driver": 1.0955055999802426
+  }
+}
