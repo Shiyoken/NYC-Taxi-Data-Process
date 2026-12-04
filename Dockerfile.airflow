@@ -1,0 +1,33 @@
+# Multi-stage Airflow image (slim): reuses Java + Spark 3.5.1 + Delta/S3A JARs from nyc-spark:3.5.1
+# so SparkSubmitOperator can run client-mode drivers inside airflow-scheduler.
+FROM nyc-spark:3.5.1 AS spark
+
+FROM apache/airflow:slim-2.10.5-python3.10
+
+USER root
+
+COPY --from=spark /opt/java/openjdk /opt/java/openjdk
+COPY --from=spark /opt/spark/bin /opt/spark/bin
+COPY --from=spark /opt/spark/jars /opt/spark/jars
+COPY --from=spark /opt/spark/python/lib /opt/spark/python/lib
+COPY --from=spark /opt/spark/RELEASE /opt/spark/RELEASE
+
+ENV JAVA_HOME=/opt/java/openjdk \
+    SPARK_HOME=/opt/spark \
+    PATH=/opt/spark/bin:/opt/java/openjdk/bin:$PATH
+
+RUN mkdir -p /opt/spark/conf /opt/project /tmp/spark-events \
+    && chown -R airflow:0 /opt/spark/conf /opt/project /tmp/spark-events
+
+USER airflow
+
+RUN pip install --no-cache-dir \
+      "apache-airflow-providers-postgres==5.13.1" \
+      "pyarrow>=14.0.0" \
+      "psycopg2-binary>=2.9.9" \
+      "boto3>=1.34.0" \
+      "python-dotenv>=1.0.0" \
+    && pip install --no-cache-dir --no-deps \
+      "apache-airflow-providers-apache-spark==4.11.2" \
+      "delta-spark==3.2.0" \
+    && find /home/airflow/.local -depth -name __pycache__ -type d -exec rm -rf {} +
