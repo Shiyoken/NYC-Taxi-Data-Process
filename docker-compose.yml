@@ -6,6 +6,12 @@ x-airflow-env: &airflow-env
   AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
   AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_WEBSERVER_SECRET:-nyc-hvfhv-webserver-secret}
   AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+  AIRFLOW__DATAHUB__ENABLED: "true"
+  AIRFLOW__DATAHUB__CONN_ID: "datahub_rest_default"
+  AIRFLOW__DATAHUB__CLUSTER: "prod"
+  AIRFLOW__DATAHUB__ENABLE_EXTRACTORS: "false"
+  AIRFLOW_CONN_DATAHUB_REST_DEFAULT: '{"conn_type": "datahub_rest", "host": "http://datahub-gms:8080"}'
+  DATAHUB_GMS_URL: "http://datahub-gms:8080"
   PYTHONPATH: /opt/project
 
 x-airflow-volumes: &airflow-volumes
@@ -15,6 +21,26 @@ x-airflow-volumes: &airflow-volumes
   - ./src:/opt/project/src:ro
   - D:/docker-data/nyc-spark/events:/tmp/spark-events
   - D:/docker-data/nyc-airflow/logs:/opt/airflow/logs
+
+# Shared backend config for DataHub setup and GMS (reuses airflow-db + kafka)
+x-datahub-env: &datahub-env
+  EBEAN_DATASOURCE_URL: "jdbc:postgresql://airflow-db:5432/datahub"
+  EBEAN_DATASOURCE_DRIVER: "org.postgresql.Driver"
+  EBEAN_DATASOURCE_USERNAME: datahub
+  EBEAN_DATASOURCE_PASSWORD: ${DATAHUB_DB_PASSWORD:-datahub_password}
+  EBEAN_DATASOURCE_HOST: airflow-db:5432
+  ELASTICSEARCH_HOST: datahub-opensearch
+  ELASTICSEARCH_PORT: 9200
+  ELASTICSEARCH_PROTOCOL: http
+  ELASTICSEARCH_USE_SSL: "false"
+  ELASTICSEARCH_IMPLEMENTATION: opensearch
+  GRAPH_SERVICE_IMPL: elasticsearch
+  KAFKA_BOOTSTRAP_SERVER: kafka:29092
+  KAFKA_SCHEMAREGISTRY_URL: "http://datahub-gms:8080/schema-registry/api/"
+  SCHEMA_REGISTRY_TYPE: INTERNAL
+  USE_CONFLUENT_SCHEMA_REGISTRY: "false"
+  ENTITY_REGISTRY_CONFIG_PATH: /datahub/datahub-gms/resources/entity-registry.yml
+  METADATA_SERVICE_AUTH_ENABLED: "false"
 
 services:
   # --- MinIO (S3 Lakehouse Storage) ---
@@ -52,6 +78,7 @@ services:
 
   # --- Spark Standalone Cluster ---
   spark-master:
+    profiles: ["batch"]
     build:
       context: .
       dockerfile: Dockerfile.spark
@@ -73,6 +100,7 @@ services:
       - D:/docker-data/nyc-spark/events:/tmp/spark-events
 
   spark-worker:
+    profiles: ["batch"]
     build:
       context: .
       dockerfile: Dockerfile.spark
@@ -98,6 +126,7 @@ services:
       - D:/docker-data/nyc-spark/tmp:/tmp/spark-spill
 
   spark-history:
+    profiles: ["batch"]
     build:
       context: .
       dockerfile: Dockerfile.spark
@@ -115,6 +144,7 @@ services:
 
   # --- Apache Airflow (Orchestration) ---
   airflow-db:
+    profiles: ["batch", "governance"]
     image: postgres:15-alpine
     container_name: nyc-airflow-db
     environment:
@@ -129,6 +159,7 @@ services:
       retries: 5
 
   airflow-init:
+    profiles: ["batch"]
     build:
       context: .
       dockerfile: Dockerfile.airflow
@@ -154,6 +185,7 @@ services:
       - ./airflow/setup_airflow.py:/opt/airflow/setup_airflow.py:ro
 
   airflow-webserver:
+    profiles: ["batch"]
     build:
       context: .
       dockerfile: Dockerfile.airflow
@@ -174,6 +206,7 @@ services:
       retries: 5
 
   airflow-scheduler:
+    profiles: ["batch"]
     build:
       context: .
       dockerfile: Dockerfile.airflow
@@ -192,3 +225,208 @@ services:
         condition: service_healthy
     environment: *airflow-env
     volumes: *airflow-volumes
+
+  # --- Kafka (KRaft Mode, Streaming Ingestion & DataHub Event Bus) ---
+  kafka:
+    profiles: ["stream", "governance"]
+    image: apache/kafka:3.8.1
+    container_name: nyc-kafka
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:29093,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      CLUSTER_ID: Mk3OEYBSD34-W1W5J13MWQ
+    volumes:
+      - D:/docker-data/nyc-kafka:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  kafka-init:
+    profiles: ["stream"]
+    image: apache/kafka:3.8.1
+    container_name: nyc-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    command: >-
+      bash -c "
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic ${KAFKA_TOPIC_RAW:-trips_raw_events} --partitions 3 --replication-factor 1 &&
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic ${KAFKA_TOPIC_FEATURES:-feat_zone_realtime_15m} --partitions 3 --replication-factor 1 &&
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic ${KAFKA_TOPIC_DLQ:-trips_late_dlq} --partitions 1 --replication-factor 1
+      "
+
+  kafka-ui:
+    profiles: ["stream"]
+    image: provectuslabs/kafka-ui:latest
+    container_name: nyc-kafka-ui
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8085:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+
+  # --- Apache Flink (Streaming Processing) ---
+  flink-jobmanager:
+    profiles: ["stream"]
+    build:
+      context: .
+      dockerfile: Dockerfile.flink
+    image: nyc-flink:1.19.1
+    container_name: nyc-flink-jobmanager
+    command: jobmanager
+    ports:
+      - "8082:8081"   # Flink Web UI (8080=Airflow, 8081=Spark Worker)
+    environment:
+      - |
+        FLINK_PROPERTIES=
+        jobmanager.rpc.address: flink-jobmanager
+        state.checkpoints.dir: file:///tmp/flink-checkpoints
+        state.savepoints.dir: file:///tmp/flink-savepoints
+      - PYTHONPATH=/opt/project
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+    volumes:
+      - ./flink_jobs:/opt/flink/usrlib:ro
+      - ./flink_jobs:/opt/project/flink_jobs:ro
+      - ./src:/opt/project/src:ro
+      - D:/docker-data/nyc-flink/checkpoints:/tmp/flink-checkpoints
+      - D:/docker-data/nyc-flink/savepoints:/tmp/flink-savepoints
+
+  flink-taskmanager:
+    profiles: ["stream"]
+    build:
+      context: .
+      dockerfile: Dockerfile.flink
+    image: nyc-flink:1.19.1
+    container_name: nyc-flink-taskmanager
+    depends_on:
+      - flink-jobmanager
+    command: taskmanager
+    environment:
+      - |
+        FLINK_PROPERTIES=
+        jobmanager.rpc.address: flink-jobmanager
+        taskmanager.numberOfTaskSlots: 4
+        io.tmp.dirs: /tmp/flink-io
+      - PYTHONPATH=/opt/project
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+    volumes:
+      - ./flink_jobs:/opt/flink/usrlib:ro
+      - ./flink_jobs:/opt/project/flink_jobs:ro
+      - ./src:/opt/project/src:ro
+      - D:/docker-data/nyc-flink/tmp:/tmp/flink-io
+
+  # --- DataHub (Data Governance: Catalog, Lineage & Validation Assertions) ---
+  datahub-db-init:
+    profiles: ["governance"]
+    image: postgres:15-alpine
+    container_name: nyc-datahub-db-init
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${AIRFLOW_DB_PASSWORD:-airflow}
+      DATAHUB_DB_PASSWORD: ${DATAHUB_DB_PASSWORD:-datahub_password}
+    command: >-
+      sh -c "
+      psql -h airflow-db -U airflow -d airflow -tc \"SELECT 1 FROM pg_roles WHERE rolname = 'datahub'\" | grep -q 1
+      || psql -h airflow-db -U airflow -d airflow -c \"CREATE USER datahub WITH PASSWORD '$$DATAHUB_DB_PASSWORD';\";
+      psql -h airflow-db -U airflow -d airflow -tc \"SELECT 1 FROM pg_database WHERE datname = 'datahub'\" | grep -q 1
+      || psql -h airflow-db -U airflow -d airflow -c \"CREATE DATABASE datahub OWNER datahub;\";
+      psql -h airflow-db -U airflow -d airflow -c \"GRANT ALL PRIVILEGES ON DATABASE datahub TO datahub;\"
+      "
+
+  datahub-opensearch:
+    profiles: ["governance"]
+    image: opensearchproject/opensearch:2.19.3
+    hostname: datahub-opensearch
+    container_name: nyc-datahub-opensearch
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx768m"
+    volumes:
+      - D:/docker-data/nyc-datahub/opensearch:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sS --fail 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=0s'"]
+      interval: 10s
+      timeout: 15s
+      retries: 12
+      start_period: 45s
+
+  datahub-system-update:
+    profiles: ["governance"]
+    image: acryldata/datahub-upgrade:v1.5.0.6
+    container_name: nyc-datahub-system-update
+    command: ["-u", "SystemUpdate"]
+    depends_on:
+      datahub-db-init:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+      datahub-opensearch:
+        condition: service_healthy
+    environment:
+      <<: *datahub-env
+      DATAHUB_SQL_SETUP_ENABLED: "true"
+      DATAHUB_PRECREATE_TOPICS: "true"
+      SCHEMA_REGISTRY_SYSTEM_UPDATE: "true"
+      PARTITIONS: "3"
+
+  datahub-gms:
+    profiles: ["governance"]
+    image: acryldata/datahub-gms:v1.5.0.6
+    hostname: datahub-gms
+    container_name: nyc-datahub-gms
+    depends_on:
+      datahub-system-update:
+        condition: service_completed_successfully
+    ports:
+      - "8088:8080"   # DataHub GMS REST API (8080=Airflow, 8081=Spark, 8082=Flink)
+    environment:
+      <<: *datahub-env
+      JAVA_OPTS: "-Xms512m -Xmx1024m"
+      MAE_CONSUMER_ENABLED: "true"
+      MCE_CONSUMER_ENABLED: "true"
+      PE_CONSUMER_ENABLED: "true"
+      DATAHUB_EMIT_MODE: SYNC_PRIMARY
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sS --fail http://localhost:8080/health"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+
+  datahub-frontend:
+    profiles: ["governance"]
+    image: acryldata/datahub-frontend-react:v1.5.0.6
+    hostname: datahub-frontend
+    container_name: nyc-datahub-frontend
+    depends_on:
+      datahub-gms:
+        condition: service_healthy
+    ports:
+      - "9002:9002"   # DataHub Web UI (user: datahub / pass: datahub)
+    environment:
+      DATAHUB_GMS_HOST: datahub-gms
+      DATAHUB_GMS_PORT: "8080"
+      DATAHUB_SECRET: ${DATAHUB_SECRET:-nyc-rideshare-datahub-secret}
+      KAFKA_BOOTSTRAP_SERVER: kafka:29092
+      ELASTIC_CLIENT_HOST: datahub-opensearch
+      ELASTIC_CLIENT_PORT: "9200"
