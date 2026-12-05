@@ -44,3 +44,9 @@ PG_PORT = int(os.getenv("PG_PORT") or os.getenv("POSTGRES_PORT", "5432"))
 PG_DB = os.getenv("PG_DB") or os.getenv("POSTGRES_DB", "rideshare_db")
 PG_USER = os.getenv("PG_USER") or os.getenv("POSTGRES_USER", "postgres")
 PG_PASSWORD = os.getenv("PG_PASSWORD") or os.getenv("POSTGRES_PASSWORD", "postgres")
+
+# --- Kafka Streaming Settings ---
+KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
+KAFKA_TOPIC_RAW = os.getenv("KAFKA_TOPIC_RAW", "trips_raw_events")
+KAFKA_TOPIC_FEATURES = os.getenv("KAFKA_TOPIC_FEATURES", "feat_zone_realtime_15m")
+KAFKA_TOPIC_DLQ = os.getenv("KAFKA_TOPIC_DLQ", "trips_late_dlq")
