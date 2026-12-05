@@ -20,3 +20,8 @@ delta-spark==3.2.0
 dbt-postgres>=1.8.0
 
 great_expectations>=0.18.0
+
+deltalake
+
+# --- Streaming Producer ---
+kafka-python-ng>=2.2.2
