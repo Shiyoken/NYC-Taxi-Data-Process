@@ -1,7 +1,24 @@
-"""Helper to initialize a SparkSession with Delta Lake, MinIO S3A, and Event Logging."""
+"""Helper to initialize a SparkSession and write validation reports."""
 from __future__ import annotations
+import json
 import os
+from pathlib import Path
 from pyspark.sql import SparkSession
+
+
+def write_validation_report(
+    report_path: str | None,
+    pipeline_name: str,
+    checks: list[dict],
+    all_passed: bool,
+) -> None:
+    """Writes a compact JSON summary of validation checks for DataHub assertions."""
+    if not report_path:
+        return
+    output_file = Path(report_path)
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"pipeline": pipeline_name, "passed": all_passed, "checks": checks}
+    output_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
 def get_spark_session(
