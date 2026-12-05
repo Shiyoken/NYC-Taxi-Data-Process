@@ -35,6 +35,7 @@ env/
 # Data and Artifacts
 data/
 out_*/
+_local_notes/
 *.zip
 *.parquet
 *.csv
