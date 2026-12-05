@@ -100,10 +100,10 @@ def build_dim_rider(spark: SparkSession, silver_uri: str) -> DataFrame:
 
 
 def build_dim_driver(spark: SparkSession, silver_uri: str) -> DataFrame:
-    """Builds SCD Type 2 dim_driver with deterministic driver_sk and rubric column names."""
+    """Builds SCD Type 2 dim_driver with deterministic driver_sk and standard validity columns."""
     scd2 = spark.read.format("delta").load(f"{silver_uri}/silver_drivers_scd2")
 
-    # Support either Silver naming (effective_from/to) or rubric naming (valid_from/to_ts)
+    # Support either Silver naming (effective_from/to) or Gold naming (valid_from/to_ts)
     if "effective_from" in scd2.columns:
         valid_from_col = "effective_from"
         valid_to_col = "effective_to"
