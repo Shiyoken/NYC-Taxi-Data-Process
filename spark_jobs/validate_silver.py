@@ -14,7 +14,7 @@ import sys
 from pyspark.sql import SparkSession, Window
 from pyspark.sql import functions as F
 
-from spark_session import get_spark_session
+from spark_session import get_spark_session, write_validation_report
 
 
 def status_label(passed: bool) -> str:
@@ -39,6 +39,7 @@ def check_trips_pipeline(
     bronze_uri: str,
     silver_uri: str,
     months: list[str] | None,
+    checks: list[dict],
 ) -> bool:
     """Verifies unique trip_id, non-null keys, and distinct trip conservation vs Bronze."""
     print("\n=== 1. Checking silver_trips (Dedup & Row Conservation vs Bronze) ===")
@@ -52,21 +53,36 @@ def check_trips_pipeline(
         return False
 
     all_ok = True
+    dedup_ok = True
+    total_silver_rows = 0
     for month in months:
         m_df = silver_trips.filter(F.col("year_month") == month)
         total_rows = m_df.count()
+        total_silver_rows += total_rows
         distinct_ids = m_df.select("trip_id").distinct().count()
         bronze_distinct = raw_trips.filter(F.col("year_month") == month).select("trip_id").distinct().count()
 
-        no_dups = (total_rows > 0) and (total_rows == distinct_ids) # Checking deduplication works
+        no_dups = (total_rows > 0) and (total_rows == distinct_ids)  # Checking deduplication works
         conserved = (total_rows <= bronze_distinct) and (total_rows >= int(bronze_distinct * 0.99))
         passed = no_dups and conserved
         if not passed:
             all_ok = False
+            dedup_ok = False
         print(
             f"  [{status_label(passed)}] {month}: silver_rows={total_rows:,}, "
             f"distinct_ids={distinct_ids:,}, bronze_distinct_ids={bronze_distinct:,}"
         )
+
+    checks.append(
+        {
+            "table": "silver.silver_trips",
+            "platform": "delta-lake",
+            "check_name": "unique_trip_id_and_row_conservation",
+            "column": "trip_id",
+            "passed": dedup_ok,
+            "details": f"months={len(months)}, total_silver_rows={total_silver_rows:,}",
+        }
+    )
 
     scoped = silver_trips.filter(F.col("year_month").isin(months))
     null_keys = scoped.filter(
@@ -75,27 +91,46 @@ def check_trips_pipeline(
         | F.col("driver_id").isNull()
         | F.col("pickup_datetime").isNull()
     ).count()
-    #Problems such as: NULLS exists in PK field: "trip_id", "rider_id", "driver_id", "pickup_date_time"
 
-    bad_physics = scoped.filter((F.col("trip_miles") < 0) | (F.col("trip_time") < 0)).count() # Negavite values of trips mile & trip time
+    bad_physics = scoped.filter((F.col("trip_miles") < 0) | (F.col("trip_time") < 0)).count()
     gates_ok = (null_keys == 0) and (bad_physics == 0)
     if not gates_ok:
         all_ok = False
+    checks.append(
+        {
+            "table": "silver.silver_trips",
+            "platform": "delta-lake",
+            "check_name": "non_null_keys_and_valid_physics",
+            "column": "pickup_datetime",
+            "passed": gates_ok,
+            "details": f"null_keys={null_keys}, negative_miles_or_time={bad_physics}",
+        }
+    )
     print(f"  [{status_label(gates_ok)}] null_keys={null_keys}, negative_miles_or_time={bad_physics}")
     return all_ok
 
 
-def check_schema_and_types(spark: SparkSession, silver_uri: str) -> bool:
+def check_schema_and_types(spark: SparkSession, silver_uri: str, checks: list[dict]) -> bool:
     """Verifies v1/v2/v3 schema unification and absence of null cbd_congestion_fee."""
     print("\n=== 2. Checking silver_trips Schema Unification ===")
     df = spark.read.format("delta").load(f"{silver_uri}/silver_trips")
     cols = set(df.columns)
 
-    no_tip_amount = "tip_amount" not in cols # Checking whether "tips" & "tips_amount" merged -> "tips", deleting "tip_amount" col
+    no_tip_amount = "tip_amount" not in cols
     has_tips = "tips" in cols
-    null_cbd = df.filter(F.col("cbd_congestion_fee").isNull()).count() # adding a new column "cbd_congestion_fee"
+    null_cbd = df.filter(F.col("cbd_congestion_fee").isNull()).count()
 
-    passed = no_tip_amount and has_tips and (null_cbd == 0) # Passed all this: one-columns "merged" & not having NULL in cbd
+    passed = no_tip_amount and has_tips and (null_cbd == 0)
+    checks.append(
+        {
+            "table": "silver.silver_trips",
+            "platform": "delta-lake",
+            "check_name": "schema_unification_v1_v2_v3",
+            "column": "tips",
+            "passed": passed,
+            "details": f"tip_amount_dropped={no_tip_amount}, tips_present={has_tips}, null_cbd_rows={null_cbd}",
+        }
+    )
     print(
         f"  [{status_label(passed)}] tip_amount_dropped={no_tip_amount}, "
         f"tips_present={has_tips}, null_cbd_rows={null_cbd}"
@@ -103,7 +138,7 @@ def check_schema_and_types(spark: SparkSession, silver_uri: str) -> bool:
     return passed
 
 
-def check_scd2_invariants(spark: SparkSession, silver_uri: str) -> bool:
+def check_scd2_invariants(spark: SparkSession, silver_uri: str, checks: list[dict]) -> bool:
     """Verifies SCD2 interval continuity and single active row per driver."""
     print("\n=== 3. Checking silver_drivers_scd2 Invariants ===")
     scd = spark.read.format("delta").load(f"{silver_uri}/silver_drivers_scd2")
@@ -129,6 +164,19 @@ def check_scd2_invariants(spark: SparkSession, silver_uri: str) -> bool:
     # gaps_or_overlaps: no gaps between the effective_to -> the next effective_from, should be "0" using window func
 
     passed = (total_versions > 0) and (bad_active == 0) and (gaps_or_overlaps == 0)
+    checks.append(
+        {
+            "table": "silver.silver_drivers_scd2",
+            "platform": "delta-lake",
+            "check_name": "scd2_single_active_and_continuous_timeline",
+            "column": "is_current",
+            "passed": passed,
+            "details": (
+                f"drivers={distinct_drivers:,}, versions={total_versions:,}, "
+                f"bad_active={bad_active}, gaps_or_overlaps={gaps_or_overlaps}"
+            ),
+        }
+    )
     print(
         f"  [{status_label(passed)}] drivers={distinct_drivers:,}, active_rows={active_rows:,}, "
         f"scd2_versions={total_versions:,}, bad_active={bad_active}, gaps_or_overlaps={gaps_or_overlaps}"
@@ -136,7 +184,7 @@ def check_scd2_invariants(spark: SparkSession, silver_uri: str) -> bool:
     return passed
 
 
-def check_silver_dims(spark: SparkSession, silver_uri: str) -> bool:
+def check_silver_dims(spark: SparkSession, silver_uri: str, checks: list[dict]) -> bool:
     """Verifies silver_riders and silver_taxi_zones are non-empty with unique non-null keys."""
     print("\n=== 4. Checking silver_riders & silver_taxi_zones ===")
     all_ok = True
@@ -148,6 +196,16 @@ def check_silver_dims(spark: SparkSession, silver_uri: str) -> bool:
         ok = (cnt > 0) and (cnt == distinct_cnt) and (null_cnt == 0)
         if not ok:
             all_ok = False
+        checks.append(
+            {
+                "table": f"silver.{table_name}",
+                "platform": "delta-lake",
+                "check_name": "unique_non_null_primary_key",
+                "column": key_col,
+                "passed": ok,
+                "details": f"rows={cnt:,}, distinct={distinct_cnt:,}, nulls={null_cnt}",
+            }
+        )
         print(f"  [{status_label(ok)}] {table_name}: rows={cnt:,}, distinct_{key_col}={distinct_cnt:,}, nulls={null_cnt}")
     return all_ok
 
@@ -189,11 +247,12 @@ def check_against_truth(
 def main() -> None:
     """Runs Silver validation checks and exits with code 1 if any check fails."""
     parser = argparse.ArgumentParser(description="DP1: Validate Silver Layer")
-    parser.add_argument("--bronze", default="s3a://bronze-test", help="Source Bronze bucket URI")
-    parser.add_argument("--silver", default="s3a://silver-test", help="Target Silver bucket URI")
+    parser.add_argument("--bronze", default="s3a://bronze", help="Source Bronze bucket URI")
+    parser.add_argument("--silver", default="s3a://silver", help="Target Silver bucket URI")
     parser.add_argument("--months", default="all", help="Comma-separated months or 'all'")
-    parser.add_argument("--source", default="s3a://dept-source-test", help="Source URI (only used with --verify-truth)")
+    parser.add_argument("--source", default="s3a://dept-source", help="Source URI (only used with --verify-truth)")
     parser.add_argument("--verify-truth", action="store_true", help="Also verify against generator _truth/ files")
+    parser.add_argument("--report-path", default=None, help="Optional JSON output path for DataHub assertions")
     args = parser.parse_args()
 
     if args.months.strip().lower() == "all":
@@ -204,16 +263,18 @@ def main() -> None:
     spark = get_spark_session("DP1_Validate_Silver")
     spark.sparkContext.setLogLevel("WARN")
 
-    trips_ok = check_trips_pipeline(spark, args.bronze, args.silver, months)
-    schema_ok = check_schema_and_types(spark, args.silver)
-    scd_ok = check_scd2_invariants(spark, args.silver)
-    dims_ok = check_silver_dims(spark, args.silver)
+    checks: list[dict] = []
+    trips_ok = check_trips_pipeline(spark, args.bronze, args.silver, months, checks)
+    schema_ok = check_schema_and_types(spark, args.silver, checks)
+    scd_ok = check_scd2_invariants(spark, args.silver, checks)
+    dims_ok = check_silver_dims(spark, args.silver, checks)
 
     all_passed = trips_ok and schema_ok and scd_ok and dims_ok
     if args.verify_truth:
         truth_ok = check_against_truth(spark, args.source, args.silver, months)
         all_passed = all_passed and truth_ok
 
+    write_validation_report(args.report_path, "dp1_bronze_to_silver", checks, all_passed)
     if all_passed:
         print("\nFINAL RESULT: ALL SILVER CHECKS PASSED")
     else:

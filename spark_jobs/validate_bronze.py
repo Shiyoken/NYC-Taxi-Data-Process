@@ -12,7 +12,7 @@ import sys
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
-from spark_session import get_spark_session
+from spark_session import get_spark_session, write_validation_report
 
 
 def status_label(passed: bool) -> str:
@@ -37,6 +37,7 @@ def check_raw_trips(
     source_uri: str,
     bronze_uri: str,
     months: list[str] | None,
+    checks: list[dict],
 ) -> bool:
     """Reconciles raw_trips row counts per month against source CSVs and checks metadata."""
     print("\n=== 1. Checking raw_trips ===")
@@ -54,13 +55,26 @@ def check_raw_trips(
         bronze_counts[row["year_month"]] = row["count"]
 
     all_ok = True
+    month_summaries = []
     for month in months:
         src_cnt = spark.read.option("header", "true").csv(f"{source_uri}/trips/year_month={month}/*.csv").count()
         brz_cnt = bronze_counts.get(month, 0)
         ok = (src_cnt > 0) and (src_cnt == brz_cnt)
         if not ok:
             all_ok = False
+        month_summaries.append(f"{month}:{brz_cnt:,}/{src_cnt:,}")
         print(f"  [{status_label(ok)}] {month}: source_csv={src_cnt:,}, bronze={brz_cnt:,}")
+
+    checks.append(
+        {
+            "table": "bronze.raw_trips",
+            "platform": "delta-lake",
+            "check_name": "row_count_matches_source_csv",
+            "column": "",
+            "passed": all_ok,
+            "details": ", ".join(month_summaries),
+        }
+    )
 
     scoped = raw_trips.filter(F.col("year_month").isin(months))
     null_meta = scoped.filter(
@@ -69,12 +83,27 @@ def check_raw_trips(
     meta_ok = null_meta == 0
     if not meta_ok:
         all_ok = False
+    checks.append(
+        {
+            "table": "bronze.raw_trips",
+            "platform": "delta-lake",
+            "check_name": "non_null_audit_and_trip_id",
+            "column": "trip_id",
+            "passed": meta_ok,
+            "details": f"null_audit_or_trip_id={null_meta}",
+        }
+    )
     print(f"  [{status_label(meta_ok)}] null audit/key columns (_source_file, _ingested_at, trip_id): {null_meta}")
 
     return all_ok
 
 
-def check_raw_dimensions(spark: SparkSession, source_uri: str, bronze_uri: str) -> bool:
+def check_raw_dimensions(
+    spark: SparkSession,
+    source_uri: str,
+    bronze_uri: str,
+    checks: list[dict],
+) -> bool:
     """Reconciles raw_riders, raw_driver_snapshots, and raw_taxi_zones against source files."""
     print("\n=== 2. Checking Bronze Dimensions ===")
     specs = [
@@ -105,6 +134,16 @@ def check_raw_dimensions(spark: SparkSession, source_uri: str, bronze_uri: str) 
         ok = (src_cnt > 0) and (src_cnt == brz_cnt) and (null_keys == 0)
         if not ok:
             all_ok = False
+        checks.append(
+            {
+                "table": f"bronze.{table_name}",
+                "platform": "delta-lake",
+                "check_name": "row_count_and_key_not_null",
+                "column": key_col,
+                "passed": ok,
+                "details": f"source={src_cnt:,}, bronze={brz_cnt:,}, null_{key_col}={null_keys}",
+            }
+        )
         print(
             f"  [{status_label(ok)}] {table_name}: source={src_cnt:,}, bronze={brz_cnt:,}, "
             f"null_{key_col}={null_keys}"
@@ -115,28 +154,31 @@ def check_raw_dimensions(spark: SparkSession, source_uri: str, bronze_uri: str) 
 
 def parse_args() -> argparse.Namespace:
     """Parses CLI arguments for Source URI, Bronze URI, and target months."""
-    parser = argparse.ArgumentParser(description="DP1: Validate Bronze Layer")
-    parser.add_argument("--source", default="s3a://dept-source-test", help="Source bucket URI")
-    parser.add_argument("--bronze", default="s3a://bronze-test", help="Bronze bucket URI")
+    parser = argparse.ArgumentParser(description="DP0: Validate Bronze Layer")
+    parser.add_argument("--source", default="s3a://dept-source", help="Source bucket URI")
+    parser.add_argument("--bronze", default="s3a://bronze", help="Bronze bucket URI")
     parser.add_argument("--months", default="all", help="Comma-separated months or 'all'")
+    parser.add_argument("--report-path", default=None, help="Optional JSON output path for DataHub assertions")
     return parser.parse_args()
 
 
 def main() -> None:
-    """Runs all DP1 Bronze validation checks and exits with code 1 on any failure."""
+    """Runs all Bronze validation checks and exits with code 1 on any failure."""
     args = parse_args()
     if args.months.strip().lower() == "all":
         months = None
     else:
         months = parse_csv_list(args.months)
 
-    spark = get_spark_session("DP1_Validate_Bronze")
+    spark = get_spark_session("DP0_Validate_Bronze")
     spark.sparkContext.setLogLevel("WARN")
 
-    trips_ok = check_raw_trips(spark, args.source, args.bronze, months)
-    dims_ok = check_raw_dimensions(spark, args.source, args.bronze)
+    checks: list[dict] = []
+    trips_ok = check_raw_trips(spark, args.source, args.bronze, months, checks)
+    dims_ok = check_raw_dimensions(spark, args.source, args.bronze, checks)
 
     all_passed = trips_ok and dims_ok
+    write_validation_report(args.report_path, "dp0_raw_to_bronze", checks, all_passed)
     if all_passed:
         print("\nFINAL RESULT: ALL BRONZE CHECKS PASSED")
     else:
