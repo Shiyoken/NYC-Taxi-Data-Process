@@ -35,21 +35,28 @@ CONNECTIONS = [
         password=ENV["POSTGRES_PASSWORD"],
         description="PostgreSQL Gold Data Warehouse",
     ),
+    Connection(
+        conn_id="datahub_rest_default",
+        conn_type="datahub_rest",
+        host="http://datahub-gms:8080",
+        description="DataHub GMS metadata and lineage endpoint",
+    ),
 ]
 
 VARIABLES = {
     "spark_jobs_dir": "/opt/spark-apps",
     "project_dir": "/opt/project",
-    "source_bucket": "s3a://dept-source-test",
-    "bronze_bucket": "s3a://bronze-test",
-    "silver_bucket": "s3a://silver-test",
-    "gold_bucket": "s3a://gold-test",
-    "features_bucket": "s3a://gold-test",
+    "source_bucket": "s3a://dept-source",
+    "bronze_bucket": "s3a://bronze",
+    "silver_bucket": "s3a://silver",
+    "gold_bucket": "s3a://gold",
+    "features_bucket": "s3a://gold",
     "target_months": "2024-11,2024-12,2025-01,2025-02,2025-08",
     "pg_fact_months": "2024-11",
     "pg_gold_schema": "gold",
     "spark_driver_memory": "2g",
     "spark_executor_memory": "4g",
+    "datahub_gms_url": "http://datahub-gms:8080",
 }
 
 
