@@ -41,6 +41,8 @@ x-datahub-env: &datahub-env
   USE_CONFLUENT_SCHEMA_REGISTRY: "false"
   ENTITY_REGISTRY_CONFIG_PATH: /datahub/datahub-gms/resources/entity-registry.yml
   METADATA_SERVICE_AUTH_ENABLED: "false"
+  DATAHUB_TOKEN_SERVICE_SIGNING_KEY: ${DATAHUB_TOKEN_SIGNING_KEY:-WnEdIeTG/VVCLQqGwC/BAkqyY0k+H8NEAtWGejrBI94=}
+  DATAHUB_TOKEN_SERVICE_SALT: ${DATAHUB_TOKEN_SALT:-nyc-rideshare-datahub-salt}
 
 services:
   # --- MinIO (S3 Lakehouse Storage) ---
