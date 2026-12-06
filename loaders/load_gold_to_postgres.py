@@ -194,7 +194,9 @@ def open_delta_dataset(gold_uri: str, table_name: str, months: list[str] | None)
                 "AWS_ALLOW_HTTP": allow_http,
             }
         dt = DeltaTable(f"{clean_uri}/{table_name}", storage_options=storage_opts or None)
-        return dt.to_pyarrow_dataset()
+        # Decode Spark INT96 timestamps as microseconds so SCD2 9999-12-31 does not overflow ns
+        read_opts = ds.ParquetReadOptions(coerce_int96_timestamp_unit="us")
+        return dt.to_pyarrow_dataset(parquet_read_options=read_opts)
     except ImportError:
         fs, root = get_fs(clean_uri)
         table_root = f"{root}/{table_name}"
