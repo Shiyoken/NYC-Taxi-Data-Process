@@ -11,62 +11,62 @@
   },
   "before": {
     "Q1 driver lookup (fact)": {
-      "ms": 71418.644,
+      "ms": 55160.139,
       "scan": "Seq Scan",
       "buffers": 740279
     },
     "Q2 Map-App route + hour (fact)": {
-      "ms": 69499.057,
+      "ms": 62844.323,
       "scan": "Seq Scan",
       "buffers": 740279
     },
     "Q3 zone + 1-day window (fact)": {
-      "ms": 71505.871,
+      "ms": 69383.468,
       "scan": "Seq Scan",
       "buffers": 740279
     },
     "Q4 driver lookup (mart)": {
-      "ms": 5.038,
+      "ms": 814.022,
       "scan": "Seq Scan",
-      "buffers": 1307
+      "buffers": 6535
     },
     "Q5 CONTROL: full-table agg (fact)": {
-      "ms": 80429.559,
+      "ms": 79187.123,
       "scan": "Seq Scan",
       "buffers": 740293
     }
   },
   "after": {
     "Q1 driver lookup (fact)": {
-      "ms": 0.798,
-      "scan": "Index Scan",
-      "buffers": 817
+      "ms": 0.808,
+      "scan": "Bitmap Heap Scan",
+      "buffers": 820
     },
     "Q2 Map-App route + hour (fact)": {
-      "ms": 2.461,
+      "ms": 1.702,
       "scan": "Index Scan",
-      "buffers": 3899
+      "buffers": 3907
     },
     "Q3 zone + 1-day window (fact)": {
-      "ms": 7.754,
+      "ms": 5.089,
       "scan": "Bitmap Heap Scan",
-      "buffers": 5561
+      "buffers": 5569
     },
     "Q4 driver lookup (mart)": {
-      "ms": 0.078,
-      "scan": "Index Scan",
-      "buffers": 4
+      "ms": 0.049,
+      "scan": "Bitmap Heap Scan",
+      "buffers": 8
     },
     "Q5 CONTROL: full-table agg (fact)": {
-      "ms": 77849.517,
+      "ms": 72235.885,
       "scan": "Seq Scan",
       "buffers": 740293
     }
   },
   "build_times": {
-    "idx_bench_fact_driver": 229.7357742000022,
-    "idx_bench_fact_route_hour": 215.2666024999926,
-    "idx_bench_fact_zone_time": 260.21708750000107,
-    "idx_bench_mart_driver": 1.0955055999802426
+    "idx_bench_fact_driver": 162.71813029999612,
+    "idx_bench_fact_route_hour": 156.7658451999887,
+    "idx_bench_fact_zone_time": 177.19831899998826,
+    "idx_bench_mart_driver": 2.773268199991435
   }
 }

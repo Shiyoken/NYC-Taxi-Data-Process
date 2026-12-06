@@ -1,0 +1,60 @@
+[
+  {
+    "id": "Q1",
+    "label": "Top 10 pickup zones revenue & wait time (full-month agg + join)",
+    "month_scope": "2024-11",
+    "duckdb_ms": 2394.1,
+    "postgres_ms": 83898.9,
+    "row_count": 10,
+    "parity_ok": true,
+    "sample_row": [
+      "LaGuardia Airport",
+      "384693",
+      "27398595.62",
+      "376.0"
+    ]
+  },
+  {
+    "id": "Q2",
+    "label": "Hourly borough demand & avg speed (Map-App rollup)",
+    "month_scope": "2024-11",
+    "duckdb_ms": 2974.5,
+    "postgres_ms": 62637.1,
+    "row_count": 148,
+    "parity_ok": true,
+    "sample_row": [
+      "Bronx",
+      "0",
+      "80375",
+      "17.04"
+    ]
+  },
+  {
+    "id": "Q3",
+    "label": "Single driver_id point lookup (Postgres B-Tree strength)",
+    "month_scope": "2024-11",
+    "duckdb_ms": 1849.2,
+    "postgres_ms": 63833.0,
+    "row_count": 1,
+    "parity_ok": true,
+    "sample_row": [
+      "210",
+      "6346.61"
+    ]
+  },
+  {
+    "id": "Q4",
+    "label": "All 5 months (~100M rows) monthly revenue & demand (DuckDB-only Lakehouse)",
+    "month_scope": "all 5 months",
+    "duckdb_ms": 5232.0,
+    "postgres_ms": null,
+    "row_count": 5,
+    "parity_ok": true,
+    "sample_row": [
+      "2024-11",
+      "19987533",
+      "635542980.71",
+      "283.3"
+    ]
+  }
+]
