@@ -34,5 +34,5 @@ RUN pip install --no-cache-dir \
       "delta-spark==3.2.0" \
     && find /home/airflow/.local -depth -name __pycache__ -type d -exec rm -rf {} +
 
-RUN pip install --no-cache-dir "apache-airflow==2.10.5" "apache-airflow-providers-openlineage==1.14.0" \
+RUN pip install --no-cache-dir "apache-airflow==2.10.5" "apache-airflow-providers-openlineage==1.14.0" "deltalake" \
     && find /home/airflow/.local -depth -name __pycache__ -type d -exec rm -rf {} +
