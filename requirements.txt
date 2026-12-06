@@ -16,12 +16,9 @@ sqlalchemy>=2.0.25
 pyspark==3.5.0
 delta-spark==3.2.0
 
-# --- Transformation & Modeling (Our Novel Idea 1) ---
-dbt-postgres>=1.8.0
-
-great_expectations>=0.18.0
-
+# --- Lakehouse & Zero-Copy Analytics ---
 deltalake
+duckdb>=1.2.0
 
 # --- Streaming Producer ---
 kafka-python-ng>=2.2.2
