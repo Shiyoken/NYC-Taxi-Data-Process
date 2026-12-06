@@ -25,3 +25,6 @@ __pycache__/
 data/
 *.parquet
 *.csv
+
+# File from Agent Skills
+GLOSSARY.md
