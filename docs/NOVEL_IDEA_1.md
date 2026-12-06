@@ -28,5 +28,3 @@ Tested on the exact same `2024-11` month (~20M rows) in both **DuckDB (reading M
 | **Q3:** Single `driver_id` point lookup | `2024-11` (20M rows) | **1.85 s** (`1,849.2 ms`) | `63.83 s` *(unindexed)* / **`0.19 s`** *(indexed)* | **Indexed Postgres ~10×–800× faster** | PASS |
 | **Q4:** Monthly revenue & wait time across all months | **All 5 months (~100M rows)** | **5.23 s** (`5,232.0 ms`) | N/A *(not stored)* | **Zero-copy 100M-row scan** | PASS |
 
-![DuckDB vs PostgreSQL Benchmark](images/novel/duckdb_benchmark.png)
-*Terminal output of `python -m benchmarks.benchmark_duckdb_delta --gold s3://gold --month 2024-11 --runs 2` confirming 13.4×–34.4× analytical speedups and 11.8s full 5-month (~100M-row) scan.*

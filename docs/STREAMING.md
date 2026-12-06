@@ -57,11 +57,22 @@ docker exec nyc-flink-jobmanager flink run -d -py /opt/flink/usrlib/zone_realtim
 | `dedup` | Same + `key_by(trip_id)` `ValueState` (2h `StateTtlConfig`) | **35/35 dropped** (`3,035 → 3,000`) | `34` msgs (`34` unique, **0 dups**) | Flink UI showed exact `3,035 → 3,000` drop across 3 subtasks; `683` emits across `572` zone-windows (`111` late re-fires). |
 | `window` | Full 15-min pickup-zone feature vector (`trip_count`, `avg_fare`, `avg_trip_time_sec`, `avg_trip_miles`, `avg_wait_sec`) | **35/35 dropped** | `33` msgs (`33` unique, **0 dups**, 100% oracle overlap) | Settled windows `00:00` (`763/763`, diff `0`) and `00:15` (`755/758`, diff `-3`); `109+` late re-fires; passes `tests/validate_streaming.py --mode window`. |
 
-### Screenshots to Attach (`docs/screenshots/`)
-Save your captured screenshots into `docs/screenshots/` and link them here:
-- `baseline_flink_ui.png` & `baseline_kafka_output.png` — 2-box Processing Time DAG & `2026-12-05` wall-clock bucket bug
-- `lateness_dlq_kafka.png` — `trips_late_dlq` receiving expired `2025-09-01` trips
-- `dedup_flink_ui.png` — 3-box DAG showing `dedup_by_trip_id` (`Records Received: 3,035` → `Records Sent: 3,000`, `Low Watermark: 1756688277999`)
+### Flink UI & Kafka UI Evidence
+
+![Baseline Flink UI](images/streaming/baseline_flink_ui.png)
+*Baseline (`--mode baseline`): 2-box `TumblingProcessingTimeWindows` DAG receiving all `3,035` records with no watermark, no deduplication, and no DLQ.*
+
+![Baseline Kafka Wall-Clock Bug](images/streaming/baseline_kafka_output.jpg)
+*Baseline output in `feat_zone_realtime_15m`: `2025-09-01` rides are incorrectly bucketed under container wall-clock time (`"window_start": "2026-12-06T15:..."`).*
+
+![Lateness Flink UI](images/streaming/lateness_flink_ui.png)
+*Lateness mode (`--mode lateness`): switches to `TumblingEventTimeWindows` with `Low Watermark: 1756688277999` and adds the `kafka_trips_late_dlq` side-output sink.*
+
+![Expired Trips in Kafka DLQ](images/streaming/lateness_dlq_kafka.jpg)
+*`trips_late_dlq` topic in Kafka UI showing expired `2025-09-01` Trip Events quarantined safely outside the 15-minute grace period.*
+
+![Full Pipeline Dedup & Window Flink UI](images/streaming/dedup_window_flink_ui.png)
+*Full production mode (`--mode window`): 3-box DAG where `dedup_by_trip_id` (2h `StateTtlConfig`) drops exact `35/35` Duplicate Retries (`Records Received: 3,035` → `Records Sent: 3,000`) before Event-Time windowing.*
 
 ---
 
